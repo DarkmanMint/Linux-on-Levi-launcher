@@ -20,8 +20,8 @@ jobs:
             "type": "preload-native",
             "name": "OS Mod Linux Test",
             "author": "DarkmanMint",
-            "description": "Tiny Core Linux boot test (Bochs) - measures boot time",
-            "version": "0.1.0",
+            "description": "Tiny Core Linux (Bochs) with apps disk + data disk",
+            "version": "0.2.0",
             "entry": "libOSMod.so",
             "icon": "",
             "minecraft_versions": []
@@ -62,7 +62,7 @@ jobs:
            */
           public final class Bootstrap {
               private static final String TAG = "OSMod";
-              private static final String VERSION = "0.1.0";
+              private static final String VERSION = "0.2.0";
               private static final Handler MAIN = new Handler(Looper.getMainLooper());
               private static final int[] BUF = new int[1024 * 768];
 
@@ -158,6 +158,21 @@ jobs:
                   } finally { in.close(); }
               }
 
+              private static void gunzip(File gz, File out) throws Exception {
+                  File tmp = new File(out.getPath() + ".tmp");
+                  InputStream gin = new java.util.zip.GZIPInputStream(new FileInputStream(gz), 65536);
+                  try {
+                      OutputStream gout = new FileOutputStream(tmp);
+                      try {
+                          byte[] gb = new byte[65536];
+                          int gn;
+                          while ((gn = gin.read(gb)) > 0) gout.write(gb, 0, gn);
+                      } finally { gout.close(); }
+                  } finally { gin.close(); }
+                  if (out.exists()) out.delete();
+                  if (!tmp.renameTo(out)) throw new Exception("cannot create " + out);
+              }
+
               private static String readText(File f) throws Exception {
                   InputStream in = new FileInputStream(f);
                   try {
@@ -187,7 +202,7 @@ jobs:
                           if (lf != null) for (File f : lf) sbf.append(f.getName()).append('=').append(f.length()).append("  ");
                           modFiles = sbf.toString();
                           StringBuilder fi = new StringBuilder();
-                          String[] names = { "BIOS-bochs-latest", "VGABIOS", "kolibri.img", "disk.img.gz" };
+                          String[] names = { "BIOS-bochs-latest", "VGABIOS", "kolibri.img", "apps.img.gz", "data.img.gz" };
                           for (String nm : names) fi.append(nm).append('=').append(new File(modDir, nm).length()).append(' ');
                           filesInfo = fi.toString();
                           File kimg = new File(modDir, "kolibri.img");
@@ -195,42 +210,50 @@ jobs:
                           if (!new File(modDir, "bochsrc.txt").exists()) throw new Exception("missing bochsrc.txt in " + modDir);
                           data.mkdirs();
                           try { android.system.Os.setenv("OSMOD_DATA", data.getAbsolutePath(), true); } catch (Throwable t) { Log.e(TAG, "setenv failed", t); }
-                          File gz = new File(modDir, "disk.img.gz");
+                          File appsGz = new File(modDir, "apps.img.gz");
+                          File dataGz = new File(modDir, "data.img.gz");
                           // never write into the mod folder: clean up leftovers of older versions
                           new File(modDir, "disk.img").delete();
                           new File(modDir, "disk.img.tmp").delete();
                           new File(modDir, "disk.img.lock").delete();
-                          File disk = new File(data, "disk.img");
+                          new File(data, "disk.img").delete();
+                          new File(data, "disk.img.tmp").delete();
                           new File(data, "disk.img.lock").delete();
-                          boolean haveDisk = false;
+                          File appsImg = new File(data, "apps.img");
+                          File dataImg = new File(data, "data.img");
+                          File verFile = new File(data, "apps.ver");
+                          new File(data, "apps.img.lock").delete();
+                          new File(data, "data.img.lock").delete();
+                          boolean haveApps = false;
+                          boolean haveData = false;
                           try {
-                              if (gz.exists() && disk.length() != 33546240L) {
-                                  status = "unpacking data disk (first run)...";
-                                  File tmp = new File(data, "disk.img.tmp");
-                                  InputStream gin = new java.util.zip.GZIPInputStream(new FileInputStream(gz), 65536);
-                                  try {
-                                      OutputStream gout = new FileOutputStream(tmp);
-                                      try {
-                                          byte[] gb = new byte[65536];
-                                          int gn;
-                                          while ((gn = gin.read(gb)) > 0) gout.write(gb, 0, gn);
-                                      } finally { gout.close(); }
-                                  } finally { gin.close(); }
-                                  if (!tmp.renameTo(disk)) throw new Exception("cannot create " + disk);
+                              // apps disk (programs): replaced whenever the packaged one changes
+                              String want = String.valueOf(appsGz.length());
+                              String had = verFile.exists() ? readText(verFile).trim() : "";
+                              if (appsGz.exists() && (!appsImg.exists() || !want.equals(had))) {
+                                  status = "unpacking apps disk (first run, takes a few minutes)...";
+                                  gunzip(appsGz, appsImg);
+                                  writeText(verFile, want);
                               }
-                              haveDisk = disk.length() == 33546240L;
+                              haveApps = appsImg.length() > 0 && appsImg.length() % 516096L == 0;
+                              // data disk (your files and settings): created once, never replaced
+                              if (dataGz.exists() && !dataImg.exists()) {
+                                  status = "creating data disk (first run)...";
+                                  gunzip(dataGz, dataImg);
+                              }
+                              haveData = dataImg.length() > 0 && dataImg.length() % 516096L == 0;
                           } catch (Throwable t) {
                               Log.e(TAG, "disk unpack failed", t);
-                              new File(data, "disk.img.tmp").delete();
-                              if (disk.length() != 33546240L) disk.delete();
                               status = "disk unpack failed: " + t;
                           }
-                          filesInfo = filesInfo + " disk(data)=" + disk.length();
+                          filesInfo = filesInfo + " apps(disk)=" + appsImg.length() + " data(disk)=" + dataImg.length();
                           // config = the packaged one (relative paths, known to boot) + the disk line with an absolute path
                           StringBuilder rcs = new StringBuilder(readText(new File(modDir, "bochsrc.txt")));
                           if (rcs.length() > 0 && rcs.charAt(rcs.length() - 1) != '\n') rcs.append('\n');
-                          if (haveDisk) rcs.append("ata0-master: type=disk, path=").append(disk.getAbsolutePath())
-                                  .append(", mode=flat, cylinders=65, heads=16, spt=63\n");
+                          if (haveApps) rcs.append("ata0-master: type=disk, path=").append(appsImg.getAbsolutePath())
+                                  .append(", mode=flat, cylinders=").append(appsImg.length() / 516096L).append(", heads=16, spt=63\n");
+                          if (haveData) rcs.append("ata0-slave: type=disk, path=").append(dataImg.getAbsolutePath())
+                                  .append(", mode=flat, cylinders=").append(dataImg.length() / 516096L).append(", heads=16, spt=63\n");
                           File rcFile = new File(data, "bochsrc_run.txt");
                           writeText(rcFile, rcs.toString());
                           status = "starting Bochs...";
@@ -760,7 +783,7 @@ jobs:
             if ((++hb & 0xFF) == 1) {
               const char *hbdir = getenv("OSMOD_DATA");
               char hbpath[600];
-              snprintf(hbpath, sizeof hbpath, "%s/heartbeat.txt", hbdir ? hbdir : ".");
+              snprintf(hbpath, sizeof hbpath, "%s/heartbeat.tmp", hbdir ? hbdir : ".");
               FILE *f = hbdir ? fopen(hbpath, "w") : NULL;
               if (f) {
                 unsigned nz = 0, pz = 0, lim = (unsigned)os_w * (unsigned)os_h;
@@ -770,6 +793,7 @@ jobs:
                 for (int i = 0; i < 256; i++) if (os_pal[i]) pz++;
                 fprintf(f, "t=%lds events=%u text=%d size=%dx%d nonblank=%u pal_set=%u pal7=%06x\n", (long)(time(NULL) - os_t0), hb, (int)os_is_text, (int)os_w, (int)os_h, nz, pz, (unsigned)os_pal[7]);
                 fclose(f);
+                { char hp2[600]; snprintf(hp2, sizeof hp2, "%s/heartbeat.txt", hbdir); rename(hbpath, hp2); }
               }
             }
             OsEvent e;
@@ -1193,26 +1217,180 @@ jobs:
           ISO_SIZE="$(stat -c %s "$ROOT/build/pkg/tinycore.iso")"; echo "tinycore.iso = $ISO_SIZE bytes"
           if [ "$ISO_SIZE" -lt 10000000 ]; then echo "ISO download looks wrong"; exit 1; fi
           cd "$ROOT"
-          run apt sudo apt-get install -y dosfstools mtools
-          DISK="$ROOT/build/disk.img"
-          truncate -s 33546240 "$DISK"   # = 65 cylinders x 16 heads x 63 sectors x 512 bytes
-          printf 'label: dos\nstart=2048, type=e\n' | sfdisk "$DISK" > "$ROOT/build/logs/sfdisk.log" 2>&1 || { tail -30 "$ROOT/build/logs/sfdisk.log"; exit 1; }
-          echo "ok: sfdisk"
-          run mkfs mkfs.fat -F 16 --offset 2048 -n OSDISK "$DISK"
-          echo "Hello from the OS Mod data disk" > "$ROOT/build/hello.txt"
-          run mcopy_hello mcopy -i "$DISK@@1048576" "$ROOT/build/hello.txt" ::HELLO.TXT
-          for w in "$ROOT"/wallpaper.*; do
-            if [ -f "$w" ]; then
-              ext="${w##*.}"
-              run mcopy_wallpaper mcopy -i "$DISK@@1048576" "$w" "::WALLPAPR.$ext"
+          cd "$ROOT"
+          run apt sudo apt-get install -y e2fsprogs squashfs-tools unzip
+
+          # ---- 4b. apps disk (Tiny Core extensions, loaded on demand) + data disk (your files and settings) ----
+          TCZ_BASE="http://tinycorelinux.net/16.x/x86/tcz"
+          TCZ_MIRROR="https://ftp.nluug.nl/os/Linux/distr/tinycorelinux/16.x/x86/tcz"
+          KVER="6.12.11-tinycore"
+          APPS="$ROOT/build/appsroot"; SEEN="$ROOT/build/seen"; INITFS="$ROOT/build/initfs"
+          mkdir -p "$APPS/tce/optional" "$APPS/games" "$SEEN" "$INITFS/usr/local/tce.installed" "$INITFS/usr/local/bin" "$INITFS/usr/local/share/osmod"
+          REPORT="$ROOT/build/logs/apps_report.txt"; : > "$REPORT"
+          LAUNCHERS="$ROOT/build/launchers.txt"; : > "$LAUNCHERS"
+
+          tcz_get() {   # tcz_get FILE: download one file from the Tiny Core repository (main host first, then a mirror)
+            local f="$1" out="$APPS/tce/optional/$1"
+            [ -s "$out" ] && return 0
+            curl -fsSL --retry 3 --connect-timeout 20 -o "$out" "$TCZ_BASE/$f" 2>/dev/null \
+              || curl -fsSL --retry 3 --connect-timeout 20 -o "$out" "$TCZ_MIRROR/$f" 2>/dev/null \
+              || { rm -f "$out"; return 1; }
+          }
+
+          tcz_deps() {  # tcz_deps NAME.tcz: download the extension and, recursively, everything it depends on
+            local f="$1" d
+            [ -e "$SEEN/$f" ] && return 0
+            tcz_get "$f" || return 1
+            : > "$SEEN/$f"
+            tcz_get "$f.dep" || : > "$APPS/tce/optional/$f.dep"   # no .dep file = no dependencies
+            while IFS= read -r d || [ -n "$d" ]; do
+              d="$(printf '%s' "$d" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              [ -z "$d" ] && continue
+              d="${d//KERNEL/$KVER}"
+              case "$d" in *.tcz) ;; *) d="$d.tcz" ;; esac
+              tcz_deps "$d" || echo "MISS dependency $d (needed by $f)" >> "$REPORT"
+            done < "$APPS/tce/optional/$f.dep"
+            return 0
+          }
+
+          add_first() {  # add_first LABEL "ext:command" ...: include the first candidate that exists in the repository
+            local label="$1" c ext cmd; shift
+            for c in "$@"; do
+              ext="${c%%:*}"; cmd="${c#*:}"
+              if tcz_deps "$ext.tcz"; then
+                echo "$label|$ext|$cmd" >> "$LAUNCHERS"; echo "OK   $label = $ext" >> "$REPORT"; return 0
+              fi
+              echo "MISS $label candidate: $ext" >> "$REPORT"
+            done
+            echo "NONE $label: no candidate available" >> "$REPORT"
+            return 0
+          }
+
+          add_some() {  # add_some LABEL MAX "ext:command" ...: include up to MAX candidates that exist
+            local label="$1" max="$2" n=0 c ext cmd; shift 2
+            for c in "$@"; do
+              [ "$n" -ge "$max" ] && break
+              ext="${c%%:*}"; cmd="${c#*:}"
+              if tcz_deps "$ext.tcz"; then
+                echo "$label|$ext|$cmd" >> "$LAUNCHERS"; echo "OK   $label = $ext" >> "$REPORT"; n=$((n+1))
+              else
+                echo "MISS $label candidate: $ext" >> "$REPORT"
+              fi
+            done
+            [ "$n" -eq 0 ] && echo "NONE $label: no candidate available" >> "$REPORT"
+            return 0
+          }
+
+          add_first files     "pcmanfm:pcmanfm" "xfe:xfe" "rox-filer:rox"
+          add_first paint     "mtpaint:mtpaint" "xpaint:xpaint"
+          add_first video     "mplayer:mplayer -vo x11 -ao null -zoom"
+          add_first wallpaper "feh:feh --bg-fill" "hsetroot:hsetroot -fill"
+          add_first doom      "prboom:env SDL_AUDIODRIVER=dummy prboom -iwad /opt/osgames/freedoom1.wad" "prboom-plus:env SDL_AUDIODRIVER=dummy prboom-plus -iwad /opt/osgames/freedoom1.wad" "chocolate-doom:env SDL_AUDIODRIVER=dummy chocolate-doom -iwad /opt/osgames/freedoom1.wad"
+          add_some  games 2   "xgalaga:xgalaga" "xbill:xbill" "xmahjongg:xmahjongg" "tuxpuck:tuxpuck" "xpuzzles:xpuzzles" "frozen-bubble:frozen-bubble"
+
+          # Freedoom (free Doom-compatible game data) for the Doom engine
+          if grep -q '^doom|' "$LAUNCHERS"; then
+            if curl -fsSL --retry 3 --connect-timeout 20 -o "$ROOT/build/freedoom.zip" https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip 2>/dev/null \
+               && unzip -j -o -q "$ROOT/build/freedoom.zip" '*freedoom1.wad' -d "$APPS/games" 2>/dev/null; then
+              echo "OK   freedoom1.wad" >> "$REPORT"
+            else
+              echo "MISS freedoom1.wad (Doom engine has no game data)" >> "$REPORT"
             fi
-          done
-          mdir -i "$DISK@@1048576" :: || true
-          gzip -9 -c "$DISK" > build/pkg/disk.img.gz   # small file: the big raw image may break the mod loader
+          fi
+
+          # launcher commands: each one loads its extension from the apps disk on first use, then starts the program
+          {
+            echo "OS Mod - programs on this disk (type the command in the terminal):"
+            echo
+          } > "$INITFS/usr/local/share/osmod/README.txt"
+          while IFS='|' read -r label ext cmd; do
+            case "$label" in games) name="${cmd%% *}" ;; *) name="$label" ;; esac
+            {
+              echo '#!/bin/sh'
+              echo "tce-load -i $ext.tcz >/dev/null 2>&1 || { echo \"cannot load $ext\"; exit 1; }"
+              echo "exec $cmd \"\$@\""
+            } > "$INITFS/usr/local/bin/$name"
+            chmod 755 "$INITFS/usr/local/bin/$name"
+            echo "  $name        ($ext; the first start can take a few minutes)" >> "$INITFS/usr/local/share/osmod/README.txt"
+          done < "$LAUNCHERS"
+          {
+            echo
+            echo "Your files: folder ~/Data (a separate disk, kept between sessions)."
+            echo "Your settings and home folder are kept there too."
+            echo "Example: wallpaper ~/Data/wallpaper/wallpaper.jpg"
+            echo "Show this text again: apps"
+          } >> "$INITFS/usr/local/share/osmod/README.txt"
+          printf '#!/bin/sh\ncat /usr/local/share/osmod/README.txt\n' > "$INITFS/usr/local/bin/apps"
+          chmod 755 "$INITFS/usr/local/bin/apps"
+
+          # boot script: use the tce folder on the apps disk, mount the data disk and keep /home/tc on it
+          cat > "$INITFS/usr/local/tce.installed/osmod-init" <<'EOS'
+          #!/bin/sh
+          LOG=/tmp/osmod-init.log
+          {
+          T="$(readlink -f /etc/sysconfig/tcedir 2>/dev/null)"
+          APPMNT="${T%/tce}"
+          echo "tce dir: $T"
+          ln -sfn "$APPMNT/games" /opt/osgames
+          DEV="$(awk -v m="$APPMNT" '$2==m {print $1; exit}' /proc/mounts)"
+          echo "apps device: $DEV"
+          BASE="${DEV%[0-9]}"
+          L="${BASE#${BASE%?}}"
+          case "$L" in a) N=b;; b) N=c;; c) N=d;; *) N=;; esac
+          DATADEV="${BASE%?}${N}1"
+          echo "data device: $DATADEV"
+          mkdir -p /mnt/osdata
+          if [ -b "$DATADEV" ] && mount -t ext2 -o sync "$DATADEV" /mnt/osdata; then
+            if [ ! -d /mnt/osdata/tchome ]; then
+              mkdir /mnt/osdata/tchome
+              cp -a /home/tc/. /mnt/osdata/tchome/
+              chown -R tc:staff /mnt/osdata/tchome
+            fi
+            mount --bind /mnt/osdata/tchome /home/tc
+            ln -sfn /mnt/osdata /home/tc/Data
+            chown -h tc:staff /home/tc/Data
+            chown tc:staff /mnt/osdata
+            chmod 775 /mnt/osdata
+            echo "data disk mounted; /home/tc is kept on it"
+          else
+            echo "data disk NOT mounted"
+          fi
+          } > "$LOG" 2>&1
+          EOS
+          chmod 755 "$INITFS/usr/local/tce.installed/osmod-init"
+          run mksquashfs mksquashfs "$INITFS" "$APPS/tce/optional/osmod-init.tcz" -noappend -all-root
+          echo "osmod-init.tcz" > "$APPS/tce/onboot.lst"
+          echo "OK   osmod-init (boot script)" >> "$REPORT"
+
+          echo "=== apps report ==="; cat "$REPORT"
+          ls -la "$APPS/tce/optional" "$APPS/games" > "$ROOT/build/logs/apps_files.txt" 2>&1 || true
+          du -sh "$APPS" || true
+
+          # apps disk: ext2 image sized to the content (cylinders x 16 heads x 63 sectors x 512 bytes = 516096 bytes per cylinder)
+          APP_BYTES="$(du -sb "$APPS" | awk '{print $1}')"
+          ACYL=$(( (APP_BYTES * 112 / 100 + 40 * 1024 * 1024 + 1048576) / 516096 + 1 ))
+          ASZ=$(( ACYL * 516096 ))
+          APPIMG="$ROOT/build/apps.img"
+          truncate -s "$ASZ" "$APPIMG"
+          printf 'label: dos\nstart=2048, type=83\n' | sfdisk "$APPIMG" > "$ROOT/build/logs/sfdisk_apps.log" 2>&1 || { tail -30 "$ROOT/build/logs/sfdisk_apps.log"; exit 1; }
+          run mke2fs_apps mke2fs -q -t ext2 -b 4096 -m 0 -L OSAPPS -E offset=1048576,root_owner=1001:50 -d "$APPS" "$APPIMG" $(( (ASZ - 1048576) / 4096 ))
+          gzip -1 -c "$APPIMG" > build/pkg/apps.img.gz
+          echo "apps disk: $ACYL cylinders, $(stat -c %s build/pkg/apps.img.gz) bytes compressed"
+
+          # data disk: small ext2 image, created once on the phone and then never replaced
+          DATAROOT="$ROOT/build/dataroot"; mkdir -p "$DATAROOT/wallpaper"
+          for w in "$ROOT"/wallpaper.*; do [ -f "$w" ] && cp "$w" "$DATAROOT/wallpaper/"; done
+          cp "$INITFS/usr/local/share/osmod/README.txt" "$DATAROOT/README.txt"
+          DCYL=260; DSZ=$(( DCYL * 516096 ))
+          DATAIMG="$ROOT/build/data.img"
+          truncate -s "$DSZ" "$DATAIMG"
+          printf 'label: dos\nstart=2048, type=83\n' | sfdisk "$DATAIMG" > "$ROOT/build/logs/sfdisk_data.log" 2>&1 || { tail -30 "$ROOT/build/logs/sfdisk_data.log"; exit 1; }
+          run mke2fs_data mke2fs -q -t ext2 -b 4096 -m 0 -L OSDATA -E offset=1048576,root_owner=1001:50 -d "$DATAROOT" "$DATAIMG" $(( (DSZ - 1048576) / 4096 ))
+          gzip -9 -c "$DATAIMG" > build/pkg/data.img.gz
           cat > build/pkg/bochsrc.txt <<'RC'
           romimage: file=BIOS-bochs-latest
           vgaromimage: file=VGABIOS
-          megs: 128
+          megs: 256
           cpu: count=1, ips=10000000
           vga: extension=vbe, update_freq=10
           display_library: nogui
@@ -1229,7 +1407,7 @@ jobs:
           RC
           cp package/manifest.json build/pkg/manifest.json
           file build/pkg/libOSMod.so
-          (cd build/pkg && zip -r ../OSModLinuxTest.levipack .)
+          (cd build/pkg && zip -r -1 ../OSModLinuxTest.levipack .)
           ls -la build/OSModLinuxTest.levipack build/pkg
           EOF_6
       - name: คอมไพล์ Bochs + mod เป็น .levipack
