@@ -20,8 +20,8 @@ jobs:
             "type": "preload-native",
             "name": "OS Mod Linux Test",
             "author": "DarkmanMint",
-            "description": "Tiny Core Linux (Bochs) with apps disk + data disk",
-            "version": "0.2.0",
+            "description": "Tiny Core Linux (Bochs) with apps disk, data disk and a web browser window",
+            "version": "0.3.0",
             "entry": "libOSMod.so",
             "icon": "",
             "minecraft_versions": []
@@ -62,7 +62,7 @@ jobs:
            */
           public final class Bootstrap {
               private static final String TAG = "OSMod";
-              private static final String VERSION = "0.2.0";
+              private static final String VERSION = "0.3.0";
               private static final Handler MAIN = new Handler(Looper.getMainLooper());
               private static final int[] BUF = new int[1024 * 768];
 
@@ -529,6 +529,7 @@ jobs:
                           ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
                   panel.setVisibility(panelVisible ? View.VISIBLE : View.GONE);
                   addToggleButton(a, d);
+                  WebPanel.attach(a);
                   attachedTo = a;
                   Toast.makeText(a, "OS Mod: starting Linux (Tiny Core)...", Toast.LENGTH_SHORT).show();
               }
@@ -575,6 +576,7 @@ jobs:
 
               private static void detach() {
                   hideKeyboard();
+                  WebPanel.detach();
                   try {
                       if (panel != null && panel.getParent() instanceof ViewGroup)
                           ((ViewGroup) panel.getParent()).removeView(panel);
@@ -590,6 +592,347 @@ jobs:
           }
           EOF_2
           mkdir -p native
+          cat > java/com/osmod/WebPanel.java <<'EOF_WEB'
+          package com.osmod;
+
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.graphics.Bitmap;
+          import android.graphics.Color;
+          import android.text.InputType;
+          import android.text.TextUtils;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.inputmethod.EditorInfo;
+          import android.view.inputmethod.InputMethodManager;
+          import android.webkit.CookieManager;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import java.net.URLEncoder;
+
+          /**
+           * A floating real web browser (Android WebView) drawn over Minecraft: back/forward/reload/home,
+           * an address bar (type, or use Paste), movable and resizable. Built on first use.
+           */
+          final class WebPanel {
+              private static final String HOME = "https://www.google.com/";
+
+              private static Activity act;
+              private static Button toggleBtn;
+              private static LinearLayout panel;
+              private static FrameLayout box;
+              private static WebView web;
+              private static EditText urlEdit;
+              private static TextView handleView;
+              private static boolean visible;
+              private static float scale = 1.0f;
+              private static float density = 1.0f;
+
+              private WebPanel() { }
+
+              private static Button button(Activity a, String label, int textSp, View.OnClickListener l) {
+                  Button b = new Button(a);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextSize(textSp);
+                  b.setTextColor(Color.WHITE);
+                  b.setBackgroundColor(0xFF444444);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setMinHeight(0);
+                  b.setMinimumHeight(0);
+                  b.setPadding(2, 2, 2, 2);
+                  b.setOnClickListener(l);
+                  return b;
+              }
+
+              /** Adds the small "Web" button next to the "OS" button. The browser itself is built when first shown. */
+              static void attach(final Activity a) {
+                  detach();
+                  act = a;
+                  density = a.getResources().getDisplayMetrics().density;
+                  final float d = density;
+                  toggleBtn = button(a, "Web: show", 11, null);
+                  toggleBtn.setBackgroundColor(0xCC202020);
+                  toggleBtn.setOnTouchListener(new View.OnTouchListener() {
+                      private float sx, sy, tx, ty;
+                      private boolean dragged;
+                      @Override public boolean onTouch(View v, MotionEvent e) {
+                          switch (e.getActionMasked()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  sx = e.getRawX(); sy = e.getRawY();
+                                  tx = v.getTranslationX(); ty = v.getTranslationY();
+                                  dragged = false;
+                                  return true;
+                              case MotionEvent.ACTION_MOVE: {
+                                  float dx = e.getRawX() - sx, dy = e.getRawY() - sy;
+                                  if (Math.abs(dx) > 10 * d || Math.abs(dy) > 10 * d) dragged = true;
+                                  if (dragged) { v.setTranslationX(tx + dx); v.setTranslationY(ty + dy); }
+                                  return true;
+                              }
+                              case MotionEvent.ACTION_UP:
+                                  if (!dragged) toggle();
+                                  return true;
+                              default:
+                                  return true;
+                          }
+                      }
+                  });
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams((int) (84 * d), (int) (32 * d), Gravity.TOP | Gravity.START);
+                  lp.leftMargin = (int) (96 * d);
+                  lp.topMargin = (int) (10 * d);
+                  a.addContentView(toggleBtn, lp);
+              }
+
+              static void detach() {
+                  try {
+                      if (panel != null && panel.getParent() instanceof ViewGroup)
+                          ((ViewGroup) panel.getParent()).removeView(panel);
+                  } catch (Throwable ignored) { }
+                  try {
+                      if (box != null && web != null) box.removeView(web);
+                      if (web != null) web.destroy();
+                  } catch (Throwable ignored) { }
+                  try {
+                      if (toggleBtn != null && toggleBtn.getParent() instanceof ViewGroup)
+                          ((ViewGroup) toggleBtn.getParent()).removeView(toggleBtn);
+                  } catch (Throwable ignored) { }
+                  toggleBtn = null; panel = null; box = null; web = null; urlEdit = null; handleView = null;
+                  visible = false; act = null;
+              }
+
+              private static void toggle() {
+                  if (act == null) return;
+                  try {
+                      if (panel == null) build(act);
+                      visible = !visible;
+                      panel.setVisibility(visible ? View.VISIBLE : View.GONE);
+                      if (web != null) { if (visible) web.onResume(); else web.onPause(); }
+                      if (toggleBtn != null) toggleBtn.setText(visible ? "Web: hide" : "Web: show");
+                      if (!visible) hideIme();
+                  } catch (Throwable t) {
+                      Toast.makeText(act, "Web: " + t, Toast.LENGTH_LONG).show();
+                  }
+              }
+
+              private static void hideIme() {
+                  try {
+                      if (act != null && urlEdit != null) {
+                          InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+                          if (imm != null) imm.hideSoftInputFromWindow(urlEdit.getWindowToken(), 0);
+                      }
+                  } catch (Throwable ignored) { }
+              }
+
+              private static void applySize() {
+                  if (box == null) return;
+                  ViewGroup.LayoutParams lp = box.getLayoutParams();
+                  lp.width = (int) (480 * scale * density);
+                  lp.height = (int) (300 * scale * density);
+                  box.setLayoutParams(lp);
+              }
+
+              /** Turns what was typed into a page address, or a Google search when it does not look like one. */
+              private static void go() {
+                  if (web == null || urlEdit == null) return;
+                  String s = urlEdit.getText().toString().trim();
+                  if (s.length() == 0) return;
+                  String url;
+                  if (s.startsWith("http://") || s.startsWith("https://")) {
+                      url = s;
+                  } else if (s.indexOf(' ') < 0 && s.indexOf('.') > 0) {
+                      url = "https://" + s;
+                  } else {
+                      try {
+                          url = "https://www.google.com/search?q=" + URLEncoder.encode(s, "UTF-8");
+                      } catch (Exception e) {
+                          url = HOME;
+                      }
+                  }
+                  web.loadUrl(url);
+                  web.requestFocus();
+                  hideIme();
+              }
+
+              private static void paste(Activity a) {
+                  try {
+                      ClipboardManager cm = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
+                      if (cm != null && cm.hasPrimaryClip()) {
+                          ClipData cd = cm.getPrimaryClip();
+                          if (cd != null && cd.getItemCount() > 0) {
+                              CharSequence t = cd.getItemAt(0).coerceToText(a);
+                              if (t != null && t.toString().trim().length() > 0) {
+                                  urlEdit.setText(t.toString().trim());
+                                  go();
+                                  return;
+                              }
+                          }
+                      }
+                  } catch (Throwable ignored) { }
+                  Toast.makeText(a, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+              }
+
+              private static void build(final Activity a) {
+                  final float d = a.getResources().getDisplayMetrics().density;
+                  density = d;
+
+                  web = new WebView(a);
+                  WebSettings st = web.getSettings();
+                  st.setJavaScriptEnabled(true);
+                  st.setDomStorageEnabled(true);
+                  st.setSupportZoom(true);
+                  st.setBuiltInZoomControls(true);
+                  st.setDisplayZoomControls(false);
+                  st.setUseWideViewPort(true);
+                  st.setLoadWithOverviewMode(true);
+                  st.setMediaPlaybackRequiresUserGesture(false);
+                  try { CookieManager.getInstance().setAcceptThirdPartyCookies(web, true); } catch (Throwable ignored) { }
+                  web.setFocusable(true);
+                  web.setFocusableInTouchMode(true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @SuppressWarnings("deprecation")
+                      @Override public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                          // keep http(s) pages inside this window; ignore intent:/market:/other app links
+                          return !(url != null && (url.startsWith("http://") || url.startsWith("https://")));
+                      }
+                      @Override public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                          if (url != null && urlEdit != null && !urlEdit.hasFocus()) urlEdit.setText(url);
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override public void onReceivedTitle(WebView v, String title) {
+                          if (handleView != null && title != null) handleView.setText(":: Web | " + title);
+                      }
+                  });
+
+                  // row 1: drag handle + navigation + size + close
+                  LinearLayout title = new LinearLayout(a);
+                  title.setOrientation(LinearLayout.HORIZONTAL);
+                  title.setBackgroundColor(0xFF303030);
+
+                  TextView handle = new TextView(a);
+                  handle.setText(":: Web");
+                  handle.setTextColor(Color.WHITE);
+                  handle.setTextSize(11);
+                  handle.setGravity(Gravity.CENTER_VERTICAL);
+                  handle.setPadding((int) (6 * d), 0, 0, 0);
+                  handle.setSingleLine(true);
+                  handle.setEllipsize(TextUtils.TruncateAt.END);
+                  handleView = handle;
+                  handle.setOnTouchListener(new View.OnTouchListener() {
+                      private float sx, sy, tx, ty;
+                      @Override public boolean onTouch(View v, MotionEvent e) {
+                          if (panel == null) return true;
+                          switch (e.getActionMasked()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  sx = e.getRawX(); sy = e.getRawY();
+                                  tx = panel.getTranslationX(); ty = panel.getTranslationY();
+                                  break;
+                              case MotionEvent.ACTION_MOVE:
+                                  panel.setTranslationX(tx + e.getRawX() - sx);
+                                  panel.setTranslationY(ty + e.getRawY() - sy);
+                                  break;
+                              default: break;
+                          }
+                          return true;
+                      }
+                  });
+                  title.addView(handle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+                  title.addView(button(a, "<", 14, new View.OnClickListener() {
+                      @Override public void onClick(View v) { if (web != null && web.canGoBack()) web.goBack(); }
+                  }), new LinearLayout.LayoutParams((int) (34 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+                  title.addView(button(a, ">", 14, new View.OnClickListener() {
+                      @Override public void onClick(View v) { if (web != null && web.canGoForward()) web.goForward(); }
+                  }), new LinearLayout.LayoutParams((int) (34 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+                  title.addView(button(a, "Rel", 11, new View.OnClickListener() {
+                      @Override public void onClick(View v) { if (web != null) web.reload(); }
+                  }), new LinearLayout.LayoutParams((int) (38 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+                  title.addView(button(a, "Home", 11, new View.OnClickListener() {
+                      @Override public void onClick(View v) { if (web != null) web.loadUrl(HOME); }
+                  }), new LinearLayout.LayoutParams((int) (46 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+                  title.addView(button(a, "-", 14, new View.OnClickListener() {
+                      @Override public void onClick(View v) { scale = Math.max(0.6f, scale - 0.15f); applySize(); }
+                  }), new LinearLayout.LayoutParams((int) (30 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+                  title.addView(button(a, "+", 14, new View.OnClickListener() {
+                      @Override public void onClick(View v) { scale = Math.min(2.2f, scale + 0.15f); applySize(); }
+                  }), new LinearLayout.LayoutParams((int) (30 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+                  title.addView(button(a, "X", 11, new View.OnClickListener() {
+                      @Override public void onClick(View v) { toggle(); }
+                  }), new LinearLayout.LayoutParams((int) (34 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  // row 2: address bar + Go + Paste
+                  LinearLayout bar = new LinearLayout(a);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setBackgroundColor(0xFF202020);
+
+                  urlEdit = new EditText(a);
+                  urlEdit.setSingleLine(true);
+                  urlEdit.setTextSize(12);
+                  urlEdit.setTextColor(Color.WHITE);
+                  urlEdit.setHint("address or search");
+                  urlEdit.setHintTextColor(0xFF888888);
+                  urlEdit.setBackgroundColor(0xFF2A2A2A);
+                  urlEdit.setPadding((int) (6 * d), 0, (int) (6 * d), 0);
+                  urlEdit.setImeOptions(EditorInfo.IME_ACTION_GO);
+                  urlEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+                  urlEdit.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+                      @Override public boolean onEditorAction(TextView v, int actionId, KeyEvent ev) {
+                          boolean enter = ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER && ev.getAction() == KeyEvent.ACTION_DOWN;
+                          if (actionId == EditorInfo.IME_ACTION_GO || enter) { go(); return true; }
+                          return false;
+                      }
+                  });
+                  urlEdit.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          try {
+                              v.requestFocus();
+                              InputMethodManager imm = (InputMethodManager) a.getSystemService(Context.INPUT_METHOD_SERVICE);
+                              if (imm != null) imm.showSoftInput(v, 0);
+                          } catch (Throwable ignored) { }
+                      }
+                  });
+                  bar.addView(urlEdit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+                  bar.addView(button(a, "Go", 11, new View.OnClickListener() {
+                      @Override public void onClick(View v) { go(); }
+                  }), new LinearLayout.LayoutParams((int) (40 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+                  bar.addView(button(a, "Paste", 11, new View.OnClickListener() {
+                      @Override public void onClick(View v) { paste(a); }
+                  }), new LinearLayout.LayoutParams((int) (52 * d), ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  panel = new LinearLayout(a);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setBackgroundColor(0xFF101010);
+                  panel.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (30 * d)));
+                  panel.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (34 * d)));
+                  box = new FrameLayout(a);
+                  box.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  panel.addView(box, new LinearLayout.LayoutParams((int) (480 * scale * d), (int) (300 * scale * d)));
+
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                  a.addContentView(panel, lp);
+                  panel.setTranslationX(30 * d);
+                  panel.setTranslationY(20 * d);
+                  panel.setVisibility(View.GONE);
+                  web.loadUrl(HOME);
+              }
+          }
+          EOF_WEB
+
           cat > native/exports.map <<'EOF_3'
           {
             global:
